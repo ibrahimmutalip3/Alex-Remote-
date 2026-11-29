@@ -22,6 +22,25 @@ jobs:
       - name: Generate iOS platform
         run: flutter create --platforms=ios --org com.alexremote --project-name alex_remote .
 
+      - name: Configure local network permission
+        run: |
+          python3 - <<'PY'
+          import plistlib
+
+          path = "ios/Runner/Info.plist"
+
+          with open(path, "rb") as file:
+              data = plistlib.load(file)
+
+          data["NSLocalNetworkUsageDescription"] = (
+              "Alex Remote connects to your Android device "
+              "over Wi-Fi to stream and control its screen."
+          )
+
+          with open(path, "wb") as file:
+              plistlib.dump(data, file, fmt=plistlib.FMT_XML)
+          PY
+
       - name: Download scrcpy server
         run: |
           mkdir -p assets
