@@ -37,18 +37,14 @@ class _RemoteControlScreenState
   late final VideoController videoController;
 
   Offset? touchStart;
+  Offset? touchEnd;
   DateTime? touchStartTime;
 
   @override
   void initState() {
     super.initState();
 
-    player = Player(
-      configuration: const PlayerConfiguration(
-        muted: true,
-      ),
-    );
-
+    player = Player();
     videoController = VideoController(player);
 
     loadScreenSize();
@@ -80,7 +76,14 @@ class _RemoteControlScreenState
     try {
       final url = await widget.device.startVideoStream();
 
-      await player.setProperty(
+      await player.setVolume(0);
+
+      final platform = player.platform;
+      if (platform is! NativePlayer) {
+        throw StateError('Native video player is unavailable');
+      }
+
+      await platform.setProperty(
         'demuxer-lavf-format',
         'h264',
       );
@@ -94,6 +97,8 @@ class _RemoteControlScreenState
         status = 'Screen connected';
       });
     } catch (e) {
+      await widget.device.stopVideoStream();
+
       if (!mounted) return;
 
       setState(() {
@@ -118,7 +123,7 @@ class _RemoteControlScreenState
   }
 
   Future<void> runCommand(String command) async {
-    if (busy) return;
+    if (busy || !widget.device.isConnected) return;
 
     setState(() {
       busy = true;
@@ -161,20 +166,25 @@ class _RemoteControlScreenState
       size,
     );
 
+    touchEnd = touchStart;
     touchStartTime = DateTime.now();
   }
 
-  Future<void> onTouchEnd(DragEndDetails details, Size size) async {
-    final start = touchStart;
-
-    if (start == null) return;
-
-    touchStart = null;
-
-    final end = toDevicePoint(
+  void onTouchUpdate(DragUpdateDetails details, Size size) {
+    touchEnd = toDevicePoint(
       details.localPosition,
       size,
     );
+  }
+
+  Future<void> onTouchEnd() async {
+    final start = touchStart;
+    final end = touchEnd;
+
+    if (start == null || end == null) return;
+
+    touchStart = null;
+    touchEnd = null;
 
     final distance = (end - start).distance;
 
@@ -289,14 +299,17 @@ class _RemoteControlScreenState
                     if (videoStarted)
                       GestureDetector(
                         behavior: HitTestBehavior.translucent,
-                        onTapDown: (details) {
+                        onTapUp: (details) {
                           onTap(details.localPosition, size);
                         },
                         onPanStart: (details) {
                           onTouchStart(details, size);
                         },
-                        onPanEnd: (details) {
-                          onTouchEnd(details, size);
+                        onPanUpdate: (details) {
+                          onTouchUpdate(details, size);
+                        },
+                        onPanEnd: (_) {
+                          onTouchEnd();
                         },
                       ),
                     if (videoError != null)
