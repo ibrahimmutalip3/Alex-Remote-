@@ -120,13 +120,23 @@ class RemoteDeviceService {
     }
 
     await stopVideoStream();
-    await startScrcpy();
 
     final stream = ScrcpyStreamService(connection);
     _videoStream = stream;
 
     try {
-      return await stream.start();
+      // Сначала создаём ADB forward
+      final url = await stream.start();
+
+      // Затем запускаем scrcpy
+      await startScrcpy();
+
+      // Ждём запуска сервера на Android
+      await Future.delayed(
+        const Duration(milliseconds: 700),
+      );
+
+      return url;
     } catch (_) {
       _videoStream = null;
       await stream.dispose();
