@@ -1,5 +1,6 @@
 
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 
 import 'models/saved_device.dart';
 import 'screens/connect_screen.dart';
@@ -8,6 +9,9 @@ import 'services/remote_device_service.dart';
 import 'services/saved_device_store.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+
   runApp(const AlexRemoteApp());
 }
 
