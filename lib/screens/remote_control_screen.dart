@@ -154,9 +154,11 @@ class _RemoteControlScreenState
   Offset toDevicePoint(Offset point, Size size) {
     return Offset(
       (point.dx / size.width * screenWidth)
-          .clamp(0, screenWidth - 1),
+          .clamp(0, screenWidth - 1)
+          .toDouble(),
       (point.dy / size.height * screenHeight)
-          .clamp(0, screenHeight - 1),
+          .clamp(0, screenHeight - 1)
+          .toDouble(),
     );
   }
 
