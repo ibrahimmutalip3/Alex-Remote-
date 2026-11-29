@@ -1,5 +1,8 @@
 
+import 'dart:io';
 import 'package:adb_direct/adb_direct.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'direct_adb_key_manager.dart';
 
@@ -64,11 +67,67 @@ class RemoteDeviceService {
     return result.stdoutText;
   }
 
+  Future<void> startScrcpy() async {
+    final connection = _connection;
+
+    if (connection == null || connection.isClosed) {
+      throw StateError('Device is not connected');
+    }
+
+    final data = await rootBundle.load(
+      'assets/scrcpy-server.jar',
+    );
+
+    final directory = await getTemporaryDirectory();
+    final localFile = File(
+      '${directory.path}/scrcpy-server.jar',
+    );
+
+    await localFile.writeAsBytes(
+      data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      ),
+      flush: true,
+    );
+
+    await connection.sync.pushFile(
+      localFile,
+      '/data/local/tmp/scrcpy-server.jar',
+    );
+
+    await connection.shell.run(
+      'CLASSPATH=/data/local/tmp/scrcpy-server.jar '
+      'app_process / com.genymobile.scrcpy.Server 4.0 '
+      'tunnel_forward=false '
+      'audio=false '
+      'control=false '
+      'cleanup=false '
+      'raw_stream=true '
+      'max_size=1280 '
+      '> /dev/null 2>&1 &',
+    );
+  }
+
+  Future<void> stopScrcpy() async {
+    if (!isConnected) return;
+
+    await execute(
+      "pkill -f 'com.genymobile.scrcpy.Server'",
+    );
+  }
+
   Future<void> disconnect() async {
     final connection = _connection;
     _connection = null;
 
     if (connection != null && !connection.isClosed) {
+      try {
+        await connection.shell.run(
+          "pkill -f 'com.genymobile.scrcpy.Server'",
+        );
+      } catch (_) {}
+
       await connection.close();
     }
   }
