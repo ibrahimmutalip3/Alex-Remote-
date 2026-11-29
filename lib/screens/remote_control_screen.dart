@@ -1,5 +1,8 @@
 
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
 import '../services/remote_device_service.dart';
 
 class RemoteControlScreen extends StatefulWidget {
@@ -21,18 +24,33 @@ class _RemoteControlScreenState
     extends State<RemoteControlScreen> {
   bool busy = false;
   bool touchMode = false;
+  bool videoLoading = false;
+  bool videoStarted = false;
+
   String status = 'Connected';
+  String? videoError;
 
   int screenWidth = 1080;
   int screenHeight = 2400;
 
+  late final Player player;
+  late final VideoController videoController;
+
   Offset? touchStart;
-  Offset? touchCurrent;
   DateTime? touchStartTime;
 
   @override
   void initState() {
     super.initState();
+
+    player = Player(
+      configuration: const PlayerConfiguration(
+        muted: true,
+      ),
+    );
+
+    videoController = VideoController(player);
+
     loadScreenSize();
   }
 
@@ -40,6 +58,7 @@ class _RemoteControlScreenState
     try {
       final result = await widget.device.execute('wm size');
       final match = RegExp(r'(\d+)x(\d+)').firstMatch(result);
+
       if (match != null && mounted) {
         setState(() {
           screenWidth = int.parse(match.group(1)!);
@@ -49,8 +68,58 @@ class _RemoteControlScreenState
     } catch (_) {}
   }
 
+  Future<void> startVideo() async {
+    if (videoLoading || videoStarted) return;
+
+    setState(() {
+      videoLoading = true;
+      videoError = null;
+      status = 'Starting screen stream...';
+    });
+
+    try {
+      final url = await widget.device.startVideoStream();
+
+      await player.setProperty(
+        'demuxer-lavf-format',
+        'h264',
+      );
+
+      await player.open(Media(url));
+
+      if (!mounted) return;
+
+      setState(() {
+        videoStarted = true;
+        status = 'Screen connected';
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        videoError = e.toString();
+        status = 'Video connection failed';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => videoLoading = false);
+      }
+    }
+  }
+
+  Future<void> stopVideo() async {
+    videoStarted = false;
+
+    try {
+      await player.stop();
+    } catch (_) {}
+
+    await widget.device.stopVideoStream();
+  }
+
   Future<void> runCommand(String command) async {
     if (busy) return;
+
     setState(() {
       busy = true;
       status = 'Sending...';
@@ -58,11 +127,18 @@ class _RemoteControlScreenState
 
     try {
       await widget.device.execute(command);
-      if (mounted) setState(() => status = 'Command sent');
+
+      if (mounted) {
+        setState(() => status = 'Command sent');
+      }
     } catch (e) {
-      if (mounted) setState(() => status = 'Error: $e');
+      if (mounted) {
+        setState(() => status = 'Error: $e');
+      }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+      }
     }
   }
 
@@ -80,50 +156,59 @@ class _RemoteControlScreenState
   }
 
   void onTouchStart(DragStartDetails details, Size size) {
-    touchStart = toDevicePoint(details.localPosition, size);
-    touchCurrent = touchStart;
+    touchStart = toDevicePoint(
+      details.localPosition,
+      size,
+    );
+
     touchStartTime = DateTime.now();
   }
 
-  void onTouchUpdate(DragUpdateDetails details, Size size) {
-    touchCurrent = toDevicePoint(details.localPosition, size);
-  }
+  Future<void> onTouchEnd(DragEndDetails details, Size size) async {
+    final start = touchStart;
 
-  Future<void> onTouchEnd() async {
-    if (touchStart == null || touchCurrent == null) return;
+    if (start == null) return;
 
-    final start = touchStart!;
-    final end = touchCurrent!;
+    touchStart = null;
+
+    final end = toDevicePoint(
+      details.localPosition,
+      size,
+    );
+
     final distance = (end - start).distance;
+
     final duration = DateTime.now()
         .difference(touchStartTime ?? DateTime.now())
         .inMilliseconds;
 
-    touchStart = null;
-    touchCurrent = null;
-
     if (distance < 25) {
-      if (duration > 600) {
-        await runCommand(
-          'input swipe ${start.dx.round()} ${start.dy.round()} '
-          '${start.dx.round()} ${start.dy.round()} 900',
-        );
-      } else {
-        await runCommand(
-          'input tap ${start.dx.round()} ${start.dy.round()}',
-        );
-      }
+      await runCommand(
+        'input tap ${start.dx.round()} ${start.dy.round()}',
+      );
     } else {
       await runCommand(
-        'input swipe ${start.dx.round()} ${start.dy.round()} '
+        'input swipe '
+        '${start.dx.round()} ${start.dy.round()} '
         '${end.dx.round()} ${end.dy.round()} '
         '${duration.clamp(100, 1000)}',
       );
     }
   }
 
-  Widget control(String label, String key,
-      {IconData? icon}) {
+  Future<void> onTap(Offset position, Size size) async {
+    final point = toDevicePoint(position, size);
+
+    await runCommand(
+      'input tap ${point.dx.round()} ${point.dy.round()}',
+    );
+  }
+
+  Widget control(
+    String label,
+    String key, {
+    IconData? icon,
+  }) {
     return SizedBox(
       width: 72,
       height: 64,
@@ -144,61 +229,170 @@ class _RemoteControlScreenState
     );
   }
 
-  Widget touchSurface() {
+  Widget videoSurface() {
     return Expanded(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final size = Size(
-            constraints.maxWidth,
-            constraints.maxHeight,
-          );
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: screenWidth / screenHeight,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final size = Size(
+                  constraints.maxWidth,
+                  constraints.maxHeight,
+                );
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (d) => onTouchStart(d, size),
-            onPanUpdate: (d) => onTouchUpdate(d, size),
-            onPanEnd: (_) => onTouchEnd(),
-            onTapDown: (d) {
-              touchStart = toDevicePoint(d.localPosition, size);
-              touchCurrent = touchStart;
-              touchStartTime = DateTime.now();
-            },
-            onTapUp: (_) => onTouchEnd(),
-            child: Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: const Color(0xFF151518),
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                  color: const Color(0xFFD8FF64).withOpacity(0.35),
-                ),
-              ),
-              child: const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.touch_app,
-                      size: 48, color: Color(0xFFD8FF64)),
-                  SizedBox(height: 14),
-                  Text(
-                    'TOUCH CONTROL',
-                    style: TextStyle(
-                      color: Colors.white,
-                      letterSpacing: 2,
-                      fontWeight: FontWeight.bold,
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Container(
+                      color: const Color(0xFF151518),
+                      child: videoStarted
+                          ? Video(
+                              controller: videoController,
+                              controls: NoVideoControls,
+                              fit: BoxFit.contain,
+                            )
+                          : Center(
+                              child: videoLoading
+                                  ? const CircularProgressIndicator(
+                                      color: Color(0xFFD8FF64),
+                                    )
+                                  : Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.phone_android,
+                                          size: 48,
+                                          color: Color(0xFFD8FF64),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        const Text(
+                                          'ANDROID SCREEN',
+                                          style: TextStyle(
+                                            color: Colors.white70,
+                                            letterSpacing: 2,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 16),
+                                        ElevatedButton(
+                                          onPressed: startVideo,
+                                          child: const Text(
+                                            'Start streaming',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
                     ),
-                  ),
-                  SizedBox(height: 8),
-                  Text(
-                    'Tap • Swipe • Hold',
-                    style: TextStyle(color: Colors.white54),
-                  ),
-                ],
-              ),
+                    if (videoStarted)
+                      GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTapDown: (details) {
+                          onTap(details.localPosition, size);
+                        },
+                        onPanStart: (details) {
+                          onTouchStart(details, size);
+                        },
+                        onPanEnd: (details) {
+                          onTouchEnd(details, size);
+                        },
+                      ),
+                    if (videoError != null)
+                      Container(
+                        color: Colors.black87,
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          videoError!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
+  }
+
+  Widget buttonControls() {
+    return Expanded(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Text(
+            'NAVIGATION',
+            style: TextStyle(
+              color: Colors.white38,
+              letterSpacing: 2,
+            ),
+          ),
+          const SizedBox(height: 24),
+          control(
+            'Up',
+            'KEYCODE_DPAD_UP',
+            icon: Icons.keyboard_arrow_up,
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              control(
+                'Left',
+                'KEYCODE_DPAD_LEFT',
+                icon: Icons.keyboard_arrow_left,
+              ),
+              const SizedBox(width: 10),
+              control('OK', 'KEYCODE_DPAD_CENTER'),
+              const SizedBox(width: 10),
+              control(
+                'Right',
+                'KEYCODE_DPAD_RIGHT',
+                icon: Icons.keyboard_arrow_right,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          control(
+            'Down',
+            'KEYCODE_DPAD_DOWN',
+            icon: Icons.keyboard_arrow_down,
+          ),
+          const Spacer(),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              control('Back', 'KEYCODE_BACK'),
+              control('Home', 'KEYCODE_HOME'),
+              control('Recent', 'KEYCODE_APP_SWITCH'),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              control('Vol −', 'KEYCODE_VOLUME_DOWN'),
+              control('Vol +', 'KEYCODE_VOLUME_UP'),
+              control('Power', 'KEYCODE_POWER'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.device.stopVideoStream();
+    player.dispose();
+    super.dispose();
   }
 
   @override
@@ -211,6 +405,7 @@ class _RemoteControlScreenState
             icon: const Icon(Icons.link_off),
             onPressed: () async {
               await widget.device.disconnect();
+
               if (mounted) {
                 Navigator.popUntil(
                   context,
@@ -228,13 +423,18 @@ class _RemoteControlScreenState
             children: [
               Row(
                 children: [
-                  const Icon(Icons.circle,
-                      color: Color(0xFFD8FF64), size: 9),
+                  const Icon(
+                    Icons.circle,
+                    color: Color(0xFFD8FF64),
+                    size: 9,
+                  ),
                   const SizedBox(width: 9),
                   Expanded(child: Text(widget.deviceName)),
                   const Text(
                     'ONLINE',
-                    style: TextStyle(color: Color(0xFFD8FF64)),
+                    style: TextStyle(
+                      color: Color(0xFFD8FF64),
+                    ),
                   ),
                 ],
               ),
@@ -253,63 +453,30 @@ class _RemoteControlScreenState
                   ),
                 ],
                 selected: {touchMode},
-                onSelectionChanged: (value) {
-                  setState(() => touchMode = value.first);
+                onSelectionChanged: (value) async {
+                  final nextMode = value.first;
+
+                  setState(() => touchMode = nextMode);
+
+                  if (nextMode) {
+                    await startVideo();
+                  } else if (videoStarted) {
+                    await stopVideo();
+                  }
                 },
               ),
               const SizedBox(height: 20),
-              if (touchMode) ...[
-                touchSurface(),
-              ] else ...[
-                const Spacer(),
-                const Text(
-                  'NAVIGATION',
-                  style: TextStyle(
-                    color: Colors.white38,
-                    letterSpacing: 2,
-                  ),
+              if (touchMode)
+                videoSurface()
+              else
+                buttonControls(),
+              const SizedBox(height: 12),
+              Text(
+                status,
+                style: const TextStyle(
+                  color: Colors.white54,
                 ),
-                const SizedBox(height: 24),
-                control('Up', 'KEYCODE_DPAD_UP',
-                    icon: Icons.keyboard_arrow_up),
-                const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    control('Left', 'KEYCODE_DPAD_LEFT',
-                        icon: Icons.keyboard_arrow_left),
-                    const SizedBox(width: 10),
-                    control('OK', 'KEYCODE_DPAD_CENTER'),
-                    const SizedBox(width: 10),
-                    control('Right', 'KEYCODE_DPAD_RIGHT',
-                        icon: Icons.keyboard_arrow_right),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                control('Down', 'KEYCODE_DPAD_DOWN',
-                    icon: Icons.keyboard_arrow_down),
-                const Spacer(),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    control('Back', 'KEYCODE_BACK'),
-                    control('Home', 'KEYCODE_HOME'),
-                    control('Recent', 'KEYCODE_APP_SWITCH'),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    control('Vol −', 'KEYCODE_VOLUME_DOWN'),
-                    control('Vol +', 'KEYCODE_VOLUME_UP'),
-                    control('Power', 'KEYCODE_POWER'),
-                  ],
-                ),
-                const Spacer(),
-              ],
-              Text(status,
-                  style: const TextStyle(color: Colors.white54)),
+              ),
             ],
           ),
         ),
