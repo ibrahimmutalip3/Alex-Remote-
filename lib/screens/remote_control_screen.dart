@@ -83,6 +83,8 @@ class _RemoteControlScreenState
         throw StateError('Native video player is unavailable');
       }
 
+      await platform.setProperty('demuxer', 'lavf');
+
       await platform.setProperty(
         'demuxer-lavf-format',
         'h264',
