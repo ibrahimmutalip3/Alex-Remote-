@@ -99,7 +99,7 @@ class RemoteDeviceService {
     await connection.shell.run(
       'CLASSPATH=/data/local/tmp/scrcpy-server.jar '
       'app_process / com.genymobile.scrcpy.Server 4.0 '
-      'tunnel_forward=false '
+      'tunnel_forward=true '
       'audio=false '
       'control=false '
       'cleanup=false '
