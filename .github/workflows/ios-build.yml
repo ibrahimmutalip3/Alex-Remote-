@@ -22,6 +22,14 @@ jobs:
       - name: Generate iOS platform
         run: flutter create --platforms=ios --org com.alexremote --project-name alex_remote .
 
+      - name: Download scrcpy server
+        run: |
+          mkdir -p assets
+          curl -L \
+            https://github.com/Genymobile/scrcpy/releases/download/v4.0/scrcpy-server-v4.0 \
+            -o assets/scrcpy-server.jar
+          test -s assets/scrcpy-server.jar
+
       - name: Install dependencies
         run: flutter pub get
 
