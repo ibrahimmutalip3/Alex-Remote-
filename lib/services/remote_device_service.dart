@@ -1,16 +1,19 @@
 
 import 'dart:io';
+
 import 'package:adb_direct/adb_direct.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'direct_adb_key_manager.dart';
+import 'scrcpy_stream_service.dart';
 
 class RemoteDeviceService {
   final DirectAdbKeyManager _keyManager =
       DirectAdbKeyManager();
 
   AdbConnection? _connection;
+  ScrcpyStreamService? _videoStream;
 
   bool get isConnected =>
       _connection != null && !_connection!.isClosed;
@@ -109,6 +112,41 @@ class RemoteDeviceService {
     );
   }
 
+  Future<String> startVideoStream() async {
+    final connection = _connection;
+
+    if (connection == null || connection.isClosed) {
+      throw StateError('Device is not connected');
+    }
+
+    await stopVideoStream();
+    await startScrcpy();
+
+    final stream = ScrcpyStreamService(connection);
+    _videoStream = stream;
+
+    try {
+      return await stream.start();
+    } catch (_) {
+      _videoStream = null;
+      await stream.dispose();
+      rethrow;
+    }
+  }
+
+  Future<void> stopVideoStream() async {
+    final stream = _videoStream;
+    _videoStream = null;
+
+    await stream?.dispose();
+
+    if (isConnected) {
+      try {
+        await stopScrcpy();
+      } catch (_) {}
+    }
+  }
+
   Future<void> stopScrcpy() async {
     if (!isConnected) return;
 
@@ -119,6 +157,10 @@ class RemoteDeviceService {
 
   Future<void> disconnect() async {
     final connection = _connection;
+
+    await _videoStream?.dispose();
+    _videoStream = null;
+
     _connection = null;
 
     if (connection != null && !connection.isClosed) {
