@@ -11,13 +11,11 @@ class ScrcpyStreamService {
   AdbStream? _adbStream;
   StreamSubscription<Uint8List>? _subscription;
   HttpServer? _server;
-  HttpResponse? _client;
-
-  final Completer<void> _clientReady = Completer<void>();
-
-  ScrcpyStreamService(this.connection);
+  StreamController<Uint8List>? _videoBytes;
 
   String? url;
+
+  ScrcpyStreamService(this.connection);
 
   Future<void> start() async {
     if (connection.isClosed) {
@@ -26,15 +24,17 @@ class ScrcpyStreamService {
 
     await stop();
 
+    _videoBytes = StreamController<Uint8List>();
+
     _server = await HttpServer.bind(
       InternetAddress.loopbackIPv4,
       0,
     );
 
-    url = 'http://127.0.0.1:${_server!.port}/stream';
+    url = 'http://127.0.0.1:${_server!.port}/stream.h264';
 
     _server!.listen((request) async {
-      if (request.uri.path != '/stream') {
+      if (request.uri.path != '/stream.h264') {
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
         return;
@@ -47,13 +47,17 @@ class ScrcpyStreamService {
       );
       request.response.headers.set(
         HttpHeaders.cacheControlHeader,
-        'no-cache',
+        'no-cache, no-store',
+      );
+      request.response.headers.set(
+        HttpHeaders.connectionHeader,
+        'keep-alive',
       );
 
-      _client = request.response;
-
-      if (!_clientReady.isCompleted) {
-        _clientReady.complete();
+      try {
+        await request.response.addStream(_videoBytes!.stream);
+      } catch (_) {
+        request.response.abort();
       }
     });
 
@@ -61,22 +65,21 @@ class ScrcpyStreamService {
       'localabstract:scrcpy',
     );
 
-    await _clientReady.future.timeout(
-      const Duration(seconds: 15),
-    );
-
     _subscription = _adbStream!.input.listen(
-      (data) {
-        final client = _client;
-        if (client == null) return;
-
-        client.add(data);
+      (chunk) {
+        if (_videoBytes != null &&
+            !_videoBytes!.isClosed) {
+          _videoBytes!.add(chunk);
+        }
       },
       onError: (Object error) {
-        _client?.abort(error);
+        _videoBytes?.addError(error);
       },
       onDone: () {
-        _client?.close();
+        if (_videoBytes != null &&
+            !_videoBytes!.isClosed) {
+          _videoBytes!.close();
+        }
       },
       cancelOnError: true,
     );
@@ -89,20 +92,19 @@ class ScrcpyStreamService {
     try {
       await _adbStream?.close();
     } catch (_) {}
-
     _adbStream = null;
 
-    try {
-      await _client?.close();
-    } catch (_) {}
-
-    _client = null;
+    if (_videoBytes != null &&
+        !_videoBytes!.isClosed) {
+      await _videoBytes!.close();
+    }
+    _videoBytes = null;
 
     try {
       await _server?.close(force: true);
     } catch (_) {}
-
     _server = null;
+
     url = null;
   }
 
